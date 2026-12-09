@@ -20,8 +20,10 @@
         inherit (pkgs)
           avalon
           avalon-mtp
+          avalon-mtp-qwen4
           avalon-mmproj
           avalon-model
+          avalon-model-qwen4
           ;
         default = pkgs.avalon;
       };

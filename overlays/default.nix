@@ -2,6 +2,7 @@ final: prev:
 let
   avalon-mtp = final.callPackage ../pkgs/by-name/av/avalon-mtp/package.nix { };
   avalon-mmproj = final.callPackage ../pkgs/by-name/av/avalon-mmproj/package.nix { };
+  avalon-mtp-qwen4 = final.callPackage ../pkgs/by-name/av/avalon-mtp-qwen4/package.nix { };
 in
 {
   avalon = final.callPackage ../pkgs/by-name/av/avalon/package.nix { };
@@ -12,5 +13,9 @@ in
   # avalon-model with mmprojPackage = pkgs.avalon-mmproj.
   avalon-model = final.callPackage ../pkgs/by-name/av/avalon-model/package.nix {
     mtpPackage = avalon-mtp;
+  };
+  avalon-mtp-qwen4 = avalon-mtp-qwen4;
+  avalon-model-qwen4 = final.callPackage ../pkgs/by-name/av/avalon-model-qwen4/package.nix {
+    mtpPackage = avalon-mtp-qwen4;
   };
 }
