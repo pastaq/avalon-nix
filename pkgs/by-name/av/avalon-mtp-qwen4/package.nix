@@ -1,5 +1,4 @@
-# Qwen4-35B-A3B's MTP draft head: the small draft model that shares the main model's expert cache with
-# the server. Pinned to the unsloth GGUF revision by the file's LFS SHA-256. Qwen license, so unfree.
+# MTP draft head for Qwen4-35B-A3B, ggml-org's Q8_0 one with a shared draft vocabulary. Unfree.
 
 {
   lib,
@@ -8,19 +7,19 @@
 }:
 
 let
-  revision = "252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c"; # HF main, 2026-12-07
+  revision = "dadca510e9868e50db75c1da291661bdf6455313"; # HF main, 2026-12-15
   file = {
-    name = "mtp-Qwen4-35B-A3B-Q4_K.gguf";
-    hash = "sha256-f4wLtIuD0sslvJfREGxtdRqL5YjvjdShCbGLFehuM6o=";
+    name = "mtp-Qwen4-35B-A3B-shared-Q8_0.gguf";
+    hash = "sha256-8t+z1NgrTFiJd2aNKq1mZJmgPCa5UoJgi/Zkif09eKM=";
   };
 in
 
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "avalon-mtp-qwen4";
-  version = "q4-k";
+  version = "shared-q8-0";
 
   src = fetchurl {
-    url = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/${revision}/MTP/${file.name}";
+    url = "https://huggingface.co/freriadoc/Qwen4-35B-A3B-Avalon-GGUF/resolve/${revision}/MTP/${file.name}";
     hash = file.hash;
   };
 
@@ -34,8 +33,8 @@ stdenvNoCC.mkDerivation (finalAttrs: {
   '';
 
   meta = {
-    description = "MTP draft head for the Qwen4-35B-A3B UD-Q4_K_M quantization";
-    homepage = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF";
+    description = "Shared-vocabulary Q8_0 MTP draft head for Qwen4-35B-A3B";
+    homepage = "https://huggingface.co/freriadoc/Qwen4-35B-A3B-Avalon-GGUF";
     license = lib.licenses.unfreeRedistributable;
     sourceProvenance = with lib.sourceTypes; [ binaryNativeCode ];
     platforms = [ "x86_64-linux" ];
