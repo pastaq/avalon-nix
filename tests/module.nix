@@ -5,16 +5,16 @@
 #
 # Realising the toplevel fetches the pinned weights - ~91 GiB for qwen3.8, ~39 GiB for qwen4 - and starts nothing.
 # This test turns on the two opt-in downloads too: the image encoder (904 MB for qwen3.8, 614 MB for qwen4) and, for
-# qwen4, LPFchan's language-fix LoRA (17.7 MB). To look at the command line without fetching anything:
+# qwen4, LPFchan's language-fix LoRA (17.7 MB). To look at the toplevel without fetching anything, apply the
+# arguments by hand - `nix eval -f` stops at the lambda rather than filling in the defaults:
 #
-#   nix eval --impure --expr '(import ./tests/module.nix { model = "qwen4"; })'   # the toplevel, without realising it
-#   nix eval --impure -f tests/module.nix --argstr model qwen4                    # ditto, the path alone
+#   nix eval --impure --expr '(import ./tests/module.nix { model = "qwen4"; })'
 #
 # The host's hardware can be declared here too, which is what services.avalon.hardware does on a real system. The
 # machine this test describes is a gfx1151 with 64 GiB of RAM, so these two say what install.sh would stop on:
 #
-#   nix eval --impure -f tests/module.nix --argstr model qwen4 --arg ramGb 8        # too little RAM for that model
-#   nix eval --impure -f tests/module.nix --argstr gpu gfx1100                      # hipArchs compiles it nothing
+#   nix eval --impure --expr '(import ./tests/module.nix { model = "qwen4"; ramGb = 8; })'   # too little RAM for that model
+#   nix eval --impure --expr '(import ./tests/module.nix { gpu = "gfx1100"; })'              # hipArchs compiles it nothing
 #
 # Every value set here besides the derived ones wins over them, which is why hipArchs, launchBlocking and
 # hipMaxHwQueues are set outright: they cover what a gfx1151 host would otherwise be given.

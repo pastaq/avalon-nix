@@ -11,18 +11,19 @@
 #   services.avalon.launchBlocking = true;      # needed for correct output on that integrated RDNA3.5
 #   services.avalon.hipMaxHwQueues = 5;         # keeps the card idle: RDNA3/4 MES pegs it at 100% above 8 queues
 #   services.avalon.draftVocab = "cjk";         # the tokens the MTP draft may propose; en-fr is the default
+#   services.avalon.hrx.enable = true;          # AMD's experimental HRX runtime, preloaded over ROCm's
 #   services.avalon.vision.enable = true;       # images as well as text, with the projector of whichever model is
 #                                               # served, encoding on the CPU unless vision.offload is set
 #
 # Qwen3.8 is ~89 GiB of GGUF; Qwen4-35B-A3B is ~39 GiB, of which 20.5 GiB of experts and a 15.4 GiB
 # embedding table stay in RAM, so upstream measures that one with 64 GB. The engine keeps the experts that
 # do not fit in VRAM in memory of its own - registered in place, or in an arena, read from the file with O_DIRECT rather than through the
-# page cache - and takes the RAM free when it starts less a margin (GGML_CUDA_MOE_ARENA_MARGIN_MB,
-# 4 GiB; services.avalon.arenaMarginMb). A cgroup's memory.max counts as free, so a unit with
+# page cache, and mlocked - and takes the RAM free when it starts less a margin (GGML_CUDA_MOE_ARENA_MARGIN_MB,
+# 4 GiB; services.avalon.arenaMarginMb), which since 2026-12-11 caps the prompt cache too. A cgroup's memory.max counts as free, so a unit with
 # MemoryMax= bounds it, and what matters is free at that moment rather than installed: the 49.7 GiB of
 # experts sit in place on a 64 GB host that starts nearly empty, and an arena of ~46 GiB of them on the
 # same host with a desktop session running. The host therefore wants 32 GB or more of RAM -
-# upstream runs with 16, reading the experts that do not fit again from the disk - and the card RDNA3
+# upstream runs with 16, reading the experts that do not fit again from the disk - and the card RDNA2, RDNA3
 # or RDNA4 with 20 GB or more of VRAM. On a gfx1151 APU that VRAM is system memory mapped through the
 # GTT (about half of RAM by default), so such a host wants 64 GB of RAM or more. Two cards of one
 # model are run as pipeline stages by default, which upstream has measured on NVIDIA only:
@@ -35,11 +36,13 @@
 # unset, no default is derived and the host's RAM, VRAM and card go unchecked; the options keep the defaults they had.
 #
 # Either model wants the host's memory left alone: the experts are registered with KFD without being pinned, so a
-# kernel compaction stops every GPU queue of the server until it has remapped them (steps of 0.5 - 2.5 s). Upstream's
-# installer writes vm.compaction_proactiveness=0, vm.watermark_boost_factor=0 and vm.watermark_scale_factor=30 to
-# /etc/sysctl.d under AVALON_TUNE=1 - services.avalon.kernelMemoryTuning does the same through boot.kernel.sysctl -
-# and starts the server in a scope that never swaps, which the unit gets from MemorySwapMax=0
-# (services.avalon.disableSwap).
+# kernel compaction stops every GPU queue of the server until it has remapped them (steps of 0.5 - 2.5 s). The engine
+# mlocks that memory now (GGML_CUDA_MOE_MLOCK = 0 leaves it unlocked), which needs the unlimited memlock the unit
+# already carries, and compaction leaves mlocked pages alone only at vm.compact_unevictable_allowed = 0. Upstream's
+# installer writes those four - vm.compaction_proactiveness=0, vm.watermark_boost_factor=0,
+# vm.watermark_scale_factor=30 and vm.compact_unevictable_allowed=0 - to /etc/sysctl.d under AVALON_TUNE=1, which
+# services.avalon.kernelMemoryTuning does through boot.kernel.sysctl; it starts the server in a scope that never
+# swaps, which the unit gets from MemorySwapMax=0 (services.avalon.disableSwap).
 {
   config,
   lib,
@@ -103,9 +106,10 @@ let
   ramFloor = 14;
   vramFloor = 20;
 
-  # install.sh's own verdict on a card it cannot measure: gfx1100 is the target it tunes on, RDNA4 has one
-  # user's report, and everything else - gfx1101/1102 among them, as in its case statement - is "should
-  # work, not measured". gfx1151 is the APU its detection refuses but its ROCm CI runs.
+  # install.sh's own verdict on a card it cannot measure: gfx1100 is the target it tunes on, RDNA4 and RDNA2
+  # have user reports and are detected since 2026-12-13, and everything else - gfx1101/1102 among them, as in
+  # its case statement - is "should work, not measured". gfx1151 is the APU its detection still refuses but
+  # its ROCm CI runs.
   gpuWarning =
     gpu:
     if gpu == null || gpu == "gfx1100" then
@@ -117,6 +121,14 @@ let
       ]
     then
       "services.avalon.hardware.gpu = ${gpu}: RDNA4 is reported working by a user (a Radeon AI PRO R9700) and not measured upstream, and some prompt kernels are RDNA3-only"
+    else if
+      lib.elem gpu [
+        "gfx1030"
+        "gfx1031"
+        "gfx1032"
+      ]
+    then
+      "services.avalon.hardware.gpu = ${gpu}: RDNA2 is reported working by users (an RX 6800 XT) and not measured upstream, and some prompt kernels are RDNA3-only"
     else if gpu == "gfx1151" then
       "services.avalon.hardware.gpu = ${gpu}: an APU, which upstream's install.sh refuses but its own ROCm CI runs. The card maps system RAM through the GTT rather than carrying VRAM, so a Strix Halo host wants 64 GiB of RAM, and services.avalon.launchBlocking is turned on for it here"
     else
@@ -206,6 +218,15 @@ let
       # Not fatal, whatever install.sh does with a ROCm it was pointed at: nixpkgs picks this one, and a host
       # cannot answer for it.
       message = "The engine is compiled against ROCm ${rocmVersion} from nixpkgs, which upstream has not tested: it measures 10.2.0 and 7.2.4";
+      fatal = false;
+    }
+    {
+      # install.sh warns the same way for a card it did not measure, and adds that the runtime HRX replaces is
+      # not the ROCm it was built with - which here is nixpkgs' own.
+      condition = !cfg.hrx.enable || hw.gpu == "gfx1100";
+      message = "services.avalon.hrx.enable: HRX is measured on a gfx1100 under ROCm 10.2 only, and this host declares ${
+        if hw.gpu == null then "no card" else hw.gpu
+      } with the engine linked against ROCm ${rocmVersion} from nixpkgs";
       fatal = false;
     }
   ];
@@ -328,11 +349,11 @@ in
       description = "AMD GPU targets the engine is compiled for; every gfx9/gfx10/gfx11/gfx12 ISA is
         accepted, and the card's own ISA is what runs best. The default is the three desktop RDNA3 ISAs
         upstream measures, plus gfx1151 (Ryzen AI MAX / Strix Halo, RDNA3.5), which upstream's installer
-        refuses but its own CI runs. RDNA4 (gfx1201/gfx1200), accepted by upstream's installer and
-        reported working by a user, is left out for the same reason: unmeasured, and without the
-        RDNA3-only chunked prompt GDN kernel - an RDNA4 host asks for its own ISA. RDNA2 (gfx1030) is left
-        out too, though the engine gives it a prompt attention of its own now, a list per query by dp4a
-        past 8192 cells (measured by a user on a 16 GB RX 6800 XT, and off with
+        refuses but its own CI runs. RDNA4 (gfx1201/gfx1200) and RDNA2 (gfx1030/gfx1031/gfx1032), both
+        detected and accepted by upstream's installer since 2026-12-13 and each reported working by users, are
+        left out of the default list for that reason: unmeasured upstream, and without the RDNA3-only chunked
+        prompt GDN kernel - an RDNA4 or RDNA2 host asks for its own ISA. RDNA2 gets a prompt attention of its
+        own, a list per query by dp4a past 8192 cells (measured by a user on a 16 GB RX 6800 XT, and off with
         {env}`GGML_CUDA_QATTN_RDNA2 = 0`)";
     };
 
@@ -358,7 +379,40 @@ in
         so those hosts want the process at 8 or fewer. The runtime gives the process this cap plus two on
         ROCm 7.2.4, which nixpkgs ships, so 5 there. The cap is not free: the HIP runtime runs transfers
         in parallel only up to the queues it may use, and serializes the rest, which costs a server that
-        streams experts from host RAM some of its throughput. Set it to clear the wedge, not to tune";
+        streams experts from host RAM some of its throughput. Set it to clear the wedge, not to tune. It is a
+        knob of ROCm's runtime: under {option}`services.avalon.hrx`, HRX starts the process with one GPU queue
+        ({env}`HRX_GPU_QUEUE_COUNT`) and reports the card idle at idle";
+    };
+
+    hrx = lib.mkOption {
+      type = lib.types.submodule {
+        options = {
+          enable = lib.mkEnableOption "AMD's experimental HRX runtime in place of the ROCm HIP runtime";
+
+          package = lib.mkOption {
+            type = lib.types.package;
+            default = pkgs.avalon-hrx;
+            defaultText = lib.literalExpression "pkgs.avalon-hrx";
+            description = "The runtime to preload: `libamdhip64.so.7` from Avalon's `hrx-avalon-1213` release,
+              with its rpath set to this nixpkgs' libstdc++ so a unit can preload it";
+          };
+        };
+      };
+      default = { };
+      defaultText = lib.literalExpression "{ }";
+      example = {
+        enable = true;
+      };
+      description = "Run the server under HRX by preloading {env}`libamdhip64.so.7` ({env}`LD_PRELOAD`), AMD's
+        experimental HIP runtime that upstream's launcher takes with {env}`AVALON_HRX = 1` in place of the ROCm
+        runtime the engine is linked against. Upstream measures the MTP generation step -7.4 % with Qwen3.8 and
+        -11 % with Qwen4, prompt processing unchanged, on a gfx1100 under ROCm 10.2 only. The engine turns its
+        DFlash2 GPU drafter ({env}`LLAMA_DFLASH_PACK`) off under HRX and runs the ggml drafter instead, and HRX
+        starts the process with one GPU queue, so the RDNA3/4 queue wedge that
+        {option}`services.avalon.hipMaxHwQueues` is there for does not arise. Nothing here is measured: it is a
+        prebuilt binary against a different ROCm than nixpkgs ships, and tried on a gfx1151 host here it stopped
+        at hipBLASLt, which wants a ZSTD symbol that ROCm's own runtime brings in through libhsa and HRX does
+        not. That is why it stays off";
     };
 
     maxContext = lib.mkOption {
@@ -376,19 +430,24 @@ in
         ({env}`GGML_CUDA_MOE_ARENA_MARGIN_MB`; null leaves the engine's own 4096). It is not the installed
         RAM that decides how much the engine takes but the RAM free at that moment, so a host that runs
         other programs beside the server - or one that slows down after a long session, because what the
-        engine registered is never given back - wants a larger margin";
+        engine registered is never given back - wants a larger margin. Since 2026-12-11 the same margin caps
+        the prompt cache (--cache-ram) at the RAM left once the model and its buffers are loaded";
     };
 
     kernelMemoryTuning = lib.mkOption {
       type = lib.types.bool;
       default = true;
       example = false;
-      description = "Write the three kernel memory settings upstream measures with, host-wide through
-        {option}`boot.kernel.sysctl`: {env}`vm.compaction_proactiveness = 0`, {env}`vm.watermark_boost_factor = 0`
-        and {env}`vm.watermark_scale_factor = 30`. The experts fill most of the RAM and are registered with KFD
-        without being pinned, so when the kernel compacts memory it moves one of their pages and the driver stops
-        every GPU queue of the server until it is remapped (steps of 0.5 - 2.5 s). These are host settings, not the
-        unit's, and each is {option}`lib.mkDefault`ed, so a host that tunes them its own way wins";
+      description = "Write the four kernel memory settings upstream measures with, host-wide through
+        {option}`boot.kernel.sysctl`: {env}`vm.compaction_proactiveness = 0`, {env}`vm.watermark_boost_factor = 0`,
+        {env}`vm.watermark_scale_factor = 30` and {env}`vm.compact_unevictable_allowed = 0`. The experts fill most
+        of the RAM and are registered with KFD without being pinned, so when the kernel compacts memory it moves
+        one of their pages and the driver stops every GPU queue of the server until it is remapped (steps of
+        0.5 - 2.5 s). The engine mlocks that memory since 2026-12-17 ({env}`GGML_CUDA_MOE_MLOCK = 0` leaves
+        it unlocked), which the unit's {env}`LimitMEMLOCK = infinity` makes room for; compaction leaves a locked
+        page alone only at the fourth setting, and mlock and that setting together measured no queue eviction in
+        three servers. These are host settings, not the unit's, and each is {option}`lib.mkDefault`ed, so a host
+        that tunes them its own way wins";
     };
 
     disableSwap = lib.mkOption {
@@ -420,8 +479,10 @@ in
       type = lib.types.int;
       default = model.draftBatchSize;
       defaultText = lib.literalMD "1024 for `qwen4`, 256 for `qwen3.8`, which is what each launcher passes";
-      description = "Batch size of the MTP draft (-ubd). Qwen4's head drafts in the wider batch, and Avalon's own
-        variable draft length (up to 4, {env}`LLAMA_MTP_ADAPT`) is ~10 % slower with it";
+      description = "Batch size of the MTP draft (-ubd). Qwen4's head drafts in the wider batch. That Avalon's own
+        variable draft length ({option}`services.avalon.draftMax`, {env}`LLAMA_MTP_ADAPT`) was ~10 % slower with it
+        is upstream's note from before the draft vocabulary and HRX: since #162 it measures that length ahead of a
+        fixed draft of 2 on code and reasoning";
     };
 
     specType = lib.mkOption {
@@ -438,13 +499,16 @@ in
 
     draftMax = lib.mkOption {
       type = lib.types.int;
-      default = 2;
-      description = "Draft tokens per step (--spec-draft-n-max). Upstream's ceiling is 4, and the engine
-        takes fewer: it decides the MTP draft's length token by token, keeping a draft token while its
-        chance of being accepted pays for verifying it (+5.2% there against 2 fixed drafts, and
-        {env}`LLAMA_MTP_ADAPT = 0` drafts the full ceiling every step). The ceiling costs what it gets
-        back only where the drafts are accepted, so the module keeps 2; {option}`services.avalon.specType`
-        and the README carry the acceptance numbers behind that";
+      default = 4;
+      description = "The ceiling on draft tokens per step (--spec-draft-n-max), where both of upstream's
+        launchers now draft: Qwen4's names 4 since 2026-12-14 and Qwen3.8's leaves the engine's own default, which
+        is 4 too. The engine takes fewer: it decides the MTP draft's length
+        token by token, keeping a draft token while its chance of being accepted pays for verifying it
+        (+5.2 % there against 2 fixed drafts, and {env}`LLAMA_MTP_ADAPT = 0` drafts the full ceiling every
+        step). Upstream measured a fixed draft of 2 ahead of that on Qwen4 until the draft vocabulary and HRX
+        (#162), since when it measures the variable length faster on code and reasoning - 0 drafts nothing.
+        {option}`services.avalon.specType` and the README carry the acceptance numbers of the agent traffic
+        measured here";
     };
 
     draftVocab = lib.mkOption {
@@ -646,7 +710,9 @@ in
         + "({option}`services.avalon.arenaMarginMb` sets it), "
         + "LLAMA_STAGES = 0 runs two cards on the shared-experts path instead of as pipeline stages, "
         + "LLAMA_MTP_ADAPT = 0 drafts {option}`services.avalon.draftMax` tokens every step instead of "
-        + "choosing the draft's length token by token";
+        + "choosing the draft's length token by token, "
+        + "GGML_CUDA_MOE_MLOCK = 0 leaves the experts unlocked, so the kernel's compaction can move them again, "
+        + "and HRX_GPU_QUEUE_COUNT sizes HRX's queues where {option}`services.avalon.hrx` is on";
     };
 
     openFirewall = lib.mkOption {
@@ -691,6 +757,8 @@ in
       "vm.compaction_proactiveness" = lib.mkDefault 0;
       "vm.watermark_boost_factor" = lib.mkDefault 0;
       "vm.watermark_scale_factor" = lib.mkDefault 30;
+      # the engine mlocks the experts it registers: this is what keeps compaction from moving them
+      "vm.compact_unevictable_allowed" = lib.mkDefault 0;
     };
 
     users.users.${cfg.user} = {
@@ -782,6 +850,10 @@ in
           // lib.optionalAttrs (cfg.hipMaxHwQueues != null) {
             GPU_MAX_HW_QUEUES = toString cfg.hipMaxHwQueues;
           }
+          // lib.optionalAttrs cfg.hrx.enable {
+            # the same soname as the libamdhip64 the engine is linked against, so the loader takes this one
+            LD_PRELOAD = "${cfg.hrx.package}/lib/libamdhip64.so.7";
+          }
           // cfg.env
         );
         Restart = "on-failure";
@@ -792,7 +864,8 @@ in
           "render"
           "video"
         ];
-        # ROCm pins the resident experts, and wants an unlimited memlock for that
+        # The engine mlocks the experts it registers with KFD, which keeps the kernel's compaction from moving
+        # them, and ROCm wants an unlimited memlock to pin them with.
         LimitMEMLOCK = "infinity";
         NoNewPrivileges = true;
         ProtectSystem = "strict";

@@ -24,6 +24,7 @@
           avalon-mmproj
           avalon-mmproj-qwen4
           avalon-langfix
+          avalon-hrx
           avalon-model
           avalon-model-qwen4
           ;

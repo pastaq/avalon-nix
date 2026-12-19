@@ -173,7 +173,8 @@ let
       ];
     }
     {
-      # RDNA2 has no MES queue wedge to keep the process under, and the same 16 GB of VRAM.
+      # RDNA2 has no MES queue wedge to keep the process under, and the same 16 GB of VRAM. install.sh has
+      # detected and accepted it since 2026-12-13, so it warns of it the way it warns of RDNA4.
       name = "gfx1030 with 16 GB of VRAM";
       config = {
         model = "qwen3.8";
@@ -190,8 +191,40 @@ let
         maxContext = 65536;
       };
       expectWarnings = [
-        "should work, not measured"
+        "RDNA2 is reported working by users"
         "the 256k context with MTP may not fit"
+      ];
+    }
+    {
+      # HRX on the card upstream measured it on: nothing for the module to say.
+      name = "HRX on the measured card";
+      config = {
+        model = "qwen3.8";
+        hardware.gpu = "gfx1100";
+        hrx.enable = true;
+      };
+      expectWarnings = [ ];
+    }
+    {
+      # HRX with nothing declared about the host: it still says what it was measured on.
+      name = "HRX with no card declared";
+      config = {
+        model = "qwen3.8";
+        hrx.enable = true;
+      };
+      expectWarnings = [ "HRX is measured on a gfx1100" ];
+    }
+    {
+      # HRX on a card it was never run on: the module says so the way install.sh does.
+      name = "HRX on a card upstream did not measure";
+      config = {
+        model = "qwen3.8";
+        hardware.gpu = "gfx1151";
+        hrx.enable = true;
+      };
+      expectWarnings = [
+        "an APU, which upstream's install.sh refuses"
+        "HRX is measured on a gfx1100"
       ];
     }
     {

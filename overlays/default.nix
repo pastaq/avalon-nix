@@ -5,6 +5,7 @@ let
   avalon-mmproj = final.callPackage ../pkgs/by-name/av/avalon-mmproj/package.nix { };
   avalon-mmproj-qwen4 = final.callPackage ../pkgs/by-name/av/avalon-mmproj-qwen4/package.nix { };
   avalon-langfix = final.callPackage ../pkgs/by-name/av/avalon-langfix/package.nix { };
+  avalon-hrx = final.callPackage ../pkgs/by-name/av/avalon-hrx/package.nix { };
 in
 {
   inherit
@@ -13,6 +14,7 @@ in
     avalon-mmproj
     avalon-mmproj-qwen4
     avalon-langfix
+    avalon-hrx
     ;
 
   avalon = final.callPackage ../pkgs/by-name/av/avalon/package.nix { };
