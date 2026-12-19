@@ -3,7 +3,7 @@
 # The model and the MTP draft head are separate packages, and the flags the launcher passes are the
 # NixOS module's business.
 #
-#   pkgs.callPackage ./package.nix { hipArchs = [ "gfx1100" "gfx1201" ]; }
+#   pkgs.callPackage ./package.nix { rocm = pkgs.avalonRocms.nixpkgs; hipArchs = [ "gfx1100" "gfx1201" ]; }
 #
 # The kernels are tuned on a gfx1100 (RX 7900 XT); another RDNA3 target builds with the source's own
 # warning. The default set adds gfx1151 (Ryzen AI MAX / Strix Halo, RDNA3.5): upstream's install.sh
@@ -20,7 +20,9 @@
   ninja,
   pkg-config,
   openssl,
-  rocmPackages,
+  # The ROCm the engine builds against, in the shape overlays/rocms.nix gives it: version, stdenvFor,
+  # hipCompiler, buildInputs, env, and stdenvArchs for a stdenv that names the GPU targets itself.
+  rocm,
   hipArchs ? [
     "gfx1100"
     "gfx1101"
@@ -49,14 +51,21 @@ let
   # libamdhip64 (pkgs.avalon-hrx, services.avalon.hrx). The engine reads the draft vocabularies from the
   # source tree, and no cmake rule installs them, so postInstall takes them into $out.
   #
-  # Upstream still recommends ROCm 10.2.0 (AMD's TheRock archive, no root) and still measures 7.2.4, which
-  # is what nixpkgs ships here; the difference is the ROCm tree the engine is compiled against, not the
-  # cmake call - HRX aside, which is measured on 10.2. The -isystem $ROCM_PATH/include upstream added for
-  # hosts that ship HIP's headers in /usr/include/hip is moot in the sandbox.
+  # The ROCm comes from overlays/rocms.nix: nixpkgs' 7.2.4, which upstream measures, or ROCn's TheRock 10.2,
+  # which upstream recommends. Either way the cmake call is the same; what differs is the tree the engine
+  # compiles against and the stdenv that compiles it - ggml's ggml-hip cmake reads $ROCM_PATH for the tree, and
+  # nixpkgs' ROCM_PATH and HIP_DEVICE_LIB_PATH come from this package's own env while ROCn's come from the setup
+  # hook and clang resource directory of its HIP stdenv. HRX aside, which is measured on 10.2 alone. The
+  # -isystem $ROCM_PATH/include upstream added for hosts that ship HIP's headers in /usr/include/hip is moot in
+  # the sandbox.
   version = "0.8.0-dev";
+
+  # ROCm 10 from ROCn comes with its own HIP stdenv, which carries the ROCm tree and TheRock's clang; ROCm 7
+  # from nixpkgs builds with this package set's own stdenv and takes rocmPackages as inputs.
+  buildStdenv = rocm.stdenvFor hipArchs;
 in
 
-stdenv.mkDerivation (finalAttrs: {
+buildStdenv.mkDerivation (finalAttrs: {
   pname = "avalon";
   inherit version;
 
@@ -76,11 +85,7 @@ stdenv.mkDerivation (finalAttrs: {
   buildInputs = [
     openssl
   ]
-  ++ optionals stdenv.hostPlatform.isLinux [
-    rocmPackages.clr
-    rocmPackages.hipblas
-    rocmPackages.rocblas
-  ];
+  ++ optionals stdenv.hostPlatform.isLinux rocm.buildInputs;
 
   cmakeFlags = [
     (cmakeBool "LLAMA_BUILD_SERVER" true)
@@ -107,15 +112,34 @@ stdenv.mkDerivation (finalAttrs: {
     (cmakeBool "GGML_FMA" true)
     (cmakeBool "GGML_F16C" true)
     (cmakeBool "GGML_HIP" true)
-    (cmakeFeature "CMAKE_HIP_COMPILER" "${rocmPackages.llvm.clang}/bin/clang")
     (cmakeFeature "CMAKE_HIP_ARCHITECTURES" (lib.concatStringsSep ";" hipArchs))
+  ]
+  # nixpkgs' ROCm needs the clang that compiles HIP named; ROCn's HIP stdenv puts its own in the flags.
+  ++ lib.optionals (rocm.hipCompiler != null) [
+    (cmakeFeature "CMAKE_HIP_COMPILER" rocm.hipCompiler)
   ];
 
+  # Two things to put right after ROCn's HIP stdenv has had its say. Its targets hook appends with
+  # appendToVar, which flattens the cmakeFlags array into a single word, so cmake would get every flag of this
+  # package in one argument and read only the first of them; and the hook names the GPU targets of the whole
+  # family these ISAs fall in, where the engine wants the ISAs asked for. So: split the flags back apart, drop
+  # the family's targets, and name this package's own at the end, where cmake reads it last.
+  preConfigure = lib.optionalString rocm.stdenvArchs ''
+    flags=()
+    for entry in "''${cmakeFlags[@]}"; do
+      for flag in $entry; do
+        case "$flag" in
+          -DCMAKE_HIP_ARCHITECTURES* | -DGPU_TARGETS* | -DAMDGPU_TARGETS*) ;;
+          *) flags+=("$flag") ;;
+        esac
+      done
+    done
+    flags+=("-DCMAKE_HIP_ARCHITECTURES=${lib.concatStringsSep ";" hipArchs}")
+    cmakeFlags=("''${flags[@]}")
+  '';
+
   # What ggml's HIP cmake reads to find the ROCm tree and the device bitcode.
-  env = {
-    ROCM_PATH = "${rocmPackages.clr}";
-    HIP_DEVICE_LIB_PATH = "${rocmPackages.rocm-device-libs}/amdgcn/bitcode";
-  };
+  env = rocm.env;
 
   # The token lists --spec-draft-vocab cuts an MTP draft's LM head to (Strata's, MIT, little-endian int32
   # ids for the 248,320-token Qwen tokenizer). Vendored in the source and installed by no cmake rule, so
@@ -125,6 +149,12 @@ stdenv.mkDerivation (finalAttrs: {
     cp ${finalAttrs.src}/data/draft-vocab/*.bin $out/share/avalon/draft-vocab/
     install -Dm644 ${finalAttrs.src}/licenses/LICENSE-strata $out/share/licenses/avalon/LICENSE-strata
   '';
+
+  passthru = {
+    # The ROCm the engine is linked against, which the service reads for its checks.
+    rocmVersion = rocm.version;
+    inherit hipArchs;
+  };
 
   meta = {
     description = "Inference server for Qwen3.8-Flash-Next and Qwen4-35B-A3B with the MoE experts in system RAM, on one AMD GPU (ROCm)";

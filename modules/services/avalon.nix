@@ -11,6 +11,7 @@
 #   services.avalon.launchBlocking = true;      # needed for correct output on that integrated RDNA3.5
 #   services.avalon.hipMaxHwQueues = 5;         # keeps the card idle: RDNA3/4 MES pegs it at 100% above 8 queues
 #   services.avalon.draftVocab = "cjk";         # the tokens the MTP draft may propose; en-fr is the default
+#   services.avalon.rocmVersion = "7";          # nixpkgs' ROCm 7.2.4 instead of ROCn's ROCm 10.2, which is the default
 #   services.avalon.hrx.enable = true;          # AMD's experimental HRX runtime, preloaded over ROCm's
 #   services.avalon.vision.enable = true;       # images as well as text, with the projector of whichever model is
 #                                               # served, encoding on the CPU unless vision.offload is set
@@ -34,6 +35,13 @@
 # RDNA3/RDNA4, a smaller context below 20 GB of VRAM) and install.sh's checks at its thresholds - what it fails on
 # becomes an assertion, what it warns about becomes a warning, and hardware.strict = false plays FORCE=1. Left
 # unset, no default is derived and the host's RAM, VRAM and card go unchecked; the options keep the defaults they had.
+#
+# The engine builds against one of two ROCms. `services.avalon.rocmVersion` = `10`, the default, is ROCn's build
+# of AMD's TheRock 10.2 (https://github.com/clhodapp/rocn), the ROCm upstream measures and recommends; its device
+# code is built per GPU family rather than per ISA, so the engine takes ROCn's HIP stdenv for the families
+# `services.avalon.hipArchs` fall in, and it is built in ROCn's own nixpkgs pin - the package set its published
+# binary cache holds, which the module adds to `nix.settings.substituters` with that choice. `7` is nixpkgs'
+# rocmPackages, 7.2.4, which upstream has not tested and takes no cache of its own.
 #
 # Either model wants the host's memory left alone: the experts are registered with KFD without being pinned, so a
 # kernel compaction stops every GPU queue of the server until it has remapped them (steps of 0.5 - 2.5 s). The engine
@@ -162,7 +170,20 @@ let
     else
       "the ~89 GiB model is memory-mapped, so what does not fit in RAM is read again from the disk";
   ramMeasured = if cfg.model == "qwen4" then 56 else 28;
-  rocmVersion = pkgs.rocmPackages.clr.version;
+
+  # What the engine is linked against, from the ROCm asked for rather than from the package: its major version is
+  # what upstream's numbers are read against. Reading it off the package would build that package to answer a
+  # warning, which is what hardware.strict = false is there to avoid. pkgs.avalonRocms carries the version of
+  # either ROCm beside its record (overlays/rocms.nix).
+  rocms = pkgs.avalonRocms;
+  rocmFamilies = rocms.families;
+
+  # Whether ROCn has a GPU family for every ISA asked for, which is whether it can build a ROCm 10 engine for
+  # them at all. hardware.strict = false waves that check through, so the service takes nixpkgs' ROCm rather
+  # than failing the evaluation over it, and says so the same way.
+  rocm10Covers = lib.all (isa: rocmFamilies ? ${isa}) cfg.hipArchs;
+  rocm10Runs = cfg.rocmVersion == "10" && rocm10Covers;
+  engineRocm = rocms.${if rocm10Runs then "rocn" else "nixpkgs"}.version;
 
   checks = [
     {
@@ -211,22 +232,31 @@ let
       fatal = false;
     }
     {
-      condition = lib.elem (lib.head (lib.strings.splitString "." rocmVersion)) [
+      # ROCn builds its device code per GPU family, so an ISA of a family it has none of has no ROCm 10
+      # kernels to run on. nixpkgs' ROCm takes any of them.
+      condition = cfg.rocmVersion == "7" || rocm10Covers;
+      message = "services.avalon.hipArchs = ${hipArchsText} under services.avalon.rocmVersion = \"10\": ROCn builds the ROCm 10 kernels per GPU family and has no family for the rest - it covers ${lib.concatStringsSep " " rocms.familyNames}. services.avalon.rocmVersion = \"7\" takes any gfx9/gfx10/gfx11/gfx12 ISA of nixpkgs' ROCm";
+      fatal = true;
+    }
+    {
+      condition = lib.elem (lib.head (lib.strings.splitString "." engineRocm)) [
         "7"
         "10"
       ];
-      # Not fatal, whatever install.sh does with a ROCm it was pointed at: nixpkgs picks this one, and a host
+      # Not fatal, whatever install.sh does with a ROCm it was pointed at: the flake picks this one, and a host
       # cannot answer for it.
-      message = "The engine is compiled against ROCm ${rocmVersion} from nixpkgs, which upstream has not tested: it measures 10.2.0 and 7.2.4";
+      message = "The engine is compiled against ROCm ${engineRocm}, which upstream has not tested: it measures 10.2.0 and 7.2.4";
       fatal = false;
     }
     {
       # install.sh warns the same way for a card it did not measure, and adds that the runtime HRX replaces is
-      # not the ROCm it was built with - which here is nixpkgs' own.
+      # not the ROCm it was built with - which here is the one the engine is compiled against. ROCn's 10.2 tree
+      # carries that runtime under the same soname HRX is named with, libamdhip64.so.7, so the preload reaches
+      # the process either way; what HRX itself was built against is upstream's business, not this tree's.
       condition = !cfg.hrx.enable || hw.gpu == "gfx1100";
       message = "services.avalon.hrx.enable: HRX is measured on a gfx1100 under ROCm 10.2 only, and this host declares ${
         if hw.gpu == null then "no card" else hw.gpu
-      } with the engine linked against ROCm ${rocmVersion} from nixpkgs";
+      } with the engine linked against ROCm ${engineRocm}";
       fatal = false;
     }
   ];
@@ -320,11 +350,34 @@ in
         warning. Left unset, no default is derived and the host's RAM, VRAM and card go unchecked";
     };
 
+    rocmVersion = lib.mkOption {
+      type = lib.types.enum [
+        "7"
+        "10"
+      ];
+      default = "10";
+      example = "7";
+      description = "Which ROCm the engine is built against. `10` is ROCn's build of AMD's TheRock 10.2
+        (https://github.com/clhodapp/rocn), the ROCm upstream measures and recommends, and the default; `7` is
+        nixpkgs' rocmPackages at 7.2.4, which upstream has not tested. ROCn builds its device code per GPU family
+        rather than per ISA, so the engine takes ROCn's HIP stdenv for the families
+        {option}`services.avalon.hipArchs` fall in, and it is built in ROCn's own nixpkgs pin - the package set
+        its binary cache holds - which is why `10` also adds that cache to {option}`nix.settings.substituters`.
+        The two are different derivations of the same engine, so the choice rebuilds it and nothing else";
+    };
+
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.avalon.override { inherit (cfg) hipArchs; };
-      defaultText = lib.literalExpression "pkgs.avalon.override { inherit (cfg) hipArchs; }";
-      description = "llama-server build to run; the default is compiled for {option}`services.avalon.hipArchs`";
+      default = (if rocm10Runs then pkgs.avalon-rocm10 else pkgs.avalon).override {
+        inherit (cfg) hipArchs;
+      };
+      defaultText = lib.literalMD ''
+        `pkgs.avalon-rocm10`, or `pkgs.avalon` when {option}`services.avalon.rocmVersion` is `"7"` or ROCn has
+        no GPU family for {option}`services.avalon.hipArchs`; both overridden with `hipArchs`
+      '';
+      description = "llama-server build to run; the default is the engine of {option}`services.avalon.rocmVersion`
+        compiled for {option}`services.avalon.hipArchs`. A package from outside the flake runs as named, but the
+        service's checks keep speaking of the ROCm of {option}`services.avalon.rocmVersion`";
     };
 
     modelPackage = lib.mkOption {
@@ -377,7 +430,8 @@ in
         hung a runlist cycle). RDNA3 and RDNA4 MES loses track of a process that holds 9
         compute queues and then keeps the card at full utilization and max shader clock while it is idle,
         so those hosts want the process at 8 or fewer. The runtime gives the process this cap plus two on
-        ROCm 7.2.4, which nixpkgs ships, so 5 there. The cap is not free: the HIP runtime runs transfers
+        ROCm 7.2.4, so 5 there; the queue count of ROCn's 10.2 runtime is not measured here, and the same default
+        of 5 is what the RDNA3/4 hosts are given under either. The cap is not free: the HIP runtime runs transfers
         in parallel only up to the queues it may use, and serializes the rest, which costs a server that
         streams experts from host RAM some of its throughput. Set it to clear the wedge, not to tune. It is a
         knob of ROCm's runtime: under {option}`services.avalon.hrx`, HRX starts the process with one GPU queue
@@ -405,7 +459,9 @@ in
       };
       description = "Run the server under HRX by preloading {env}`libamdhip64.so.7` ({env}`LD_PRELOAD`), AMD's
         experimental HIP runtime that upstream's launcher takes with {env}`AVALON_HRX = 1` in place of the ROCm
-        runtime the engine is linked against. Upstream measures the MTP generation step -7.4 % with Qwen3.8 and
+        runtime the engine is linked against. It reaches the process by soname, {file}`libamdhip64.so.7`, which is
+        what both ROCms here carry, so it stands in under either - which is no measure of it working: it is a
+        binary of upstream's own, built against neither tree. Upstream measures the MTP generation step -7.4 % with Qwen3.8 and
         -11 % with Qwen4, prompt processing unchanged, on a gfx1100 under ROCm 10.2 only. The engine turns its
         DFlash2 GPU drafter ({env}`LLAMA_DFLASH_PACK`) off under HRX and runs the ggml drafter instead, and HRX
         starts the process with one GPU queue, so the RDNA3/4 queue wedge that
@@ -752,6 +808,15 @@ in
       assertion = c.condition || !c.fatal || !hw.strict;
       inherit (c) message;
     }) checks;
+
+    # ROCm 10 is ROCn's build of TheRock, which nothing mirrors: its artifacts come from ROCn's own cache, and
+    # a host that picks it has to be told to read from it.
+    nix.settings = lib.mkIf rocm10Runs {
+      substituters = lib.mkBefore [ "https://nix-cache.clhodapp.dev" ];
+      trusted-public-keys = lib.mkBefore [
+        "nix-cache.clhodapp.dev-1:XV9+Oon4syQ1T63EtZgjcF+FcAQkOLr78BuY88n9pDM="
+      ];
+    };
 
     boot.kernel.sysctl = lib.mkIf cfg.kernelMemoryTuning {
       "vm.compaction_proactiveness" = lib.mkDefault 0;

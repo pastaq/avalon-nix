@@ -12,9 +12,12 @@
 { }:
 let
   src = <nixpkgs>;
+  # The flake's own overlay, which carries its inputs: the ROCm 10 engine builds against ROCn's nixpkgs pin,
+  # so the overlay is closed over them rather than imported on its own.
+  flake = builtins.getFlake (toString ../.);
   pkgs = import src {
     config.allowUnfree = true;
-    overlays = [ (import ../overlays/default.nix) ];
+    overlays = [ flake.overlays.default ];
   };
   lib = pkgs.lib;
 
@@ -339,6 +342,17 @@ let
       warn = [ "compiles no kernels for services.avalon.hardware.gpu = gfx1100" ];
     }
     {
+      # An ISA outside ROCn's GPU families: no ROCm 10 kernels of it, and so no ROCm 10 engine either. Loose,
+      # the service takes nixpkgs' ROCm and says what it gave up.
+      name = "an ISA outside ROCn's families";
+      config = {
+        model = "qwen3.8";
+        hipArchs = [ "gfx1115" ];
+      };
+      fatal = [ "has no family for the rest" ];
+      warn = [ "has no family for the rest" ];
+    }
+    {
       name = "something that is not an ISA";
       config = {
         model = "qwen3.8";
@@ -347,11 +361,13 @@ let
       fatal = [
         "not an AMD GPU ISA"
         "every entry wants an AMD GPU ISA"
+        "has no family for the rest"
       ];
       warn = [
         "not an AMD GPU ISA"
         "every entry wants an AMD GPU ISA"
         "should work, not measured"
+        "has no family for the rest"
       ];
     }
   ];

@@ -2,9 +2,10 @@
 
 [Avalon](https://github.com/freriadoc/Avalon) is a llama.cpp fork that serves a large MoE on a single AMD
 card: the weights are memory-mapped from system RAM and only a subset of the experts is resident on the
-GPU. This flake packages the ROCm engine, the two models Avalon supports — `qwen3.8` (Qwen3.8-Flash-Next,
-the model upstream tunes on) and `qwen4` (Qwen4-35B-A3B) — with their MTP draft heads, an image projector
-for each, Qwen4's language-fix LoRA, AMD's experimental HRX runtime, and a NixOS service. The engine
+GPU. This flake packages the ROCm engine — built against [ROCn](https://github.com/clhodapp/rocn)'s TheRock
+10.2 by default, or against nixpkgs' ROCm 7.2.4 — plus the two models Avalon supports, `qwen3.8`
+(Qwen3.8-Flash-Next, the model upstream tunes on) and `qwen4` (Qwen4-35B-A3B), with their MTP draft heads, an
+image projector for each, Qwen4's language-fix LoRA, AMD's experimental HRX runtime, and a NixOS service. The engine
 itself carries the token lists an MTP draft may propose. Every source is pinned by commit or Hugging Face
 revision with its own hash, and the build needs no network.
 
@@ -43,6 +44,8 @@ revision with its own hash, and the build needs no network.
       avx2 = true;
     };
 
+    rocmVersion = "10";                # ROCn's ROCm 10.2 (default), or "7" for nixpkgs' 7.2.4
+
     openFirewall = false;              # the server binds 127.0.0.1:8080
   };
 }
@@ -70,7 +73,8 @@ $ curl -s http://127.0.0.1:8080/v1/models | head
 |---|---|---|
 | `model` | `"qwen3.8"` | Which quant is served. Sets `modelPackage`, `modelFile`, `mtpFile`, `draftBatchSize`, the projector of `vision.package`, and `GGML_CUDA_MOE_CACHE_MIN_EXPERT_KB=256` for `qwen4`. Changing it does not rebuild the engine |
 | `hardware` | `{ }` | `ramGb`, `vramGb`, `gpu`, `avx2`, `strict` — see above |
-| `package` | `pkgs.avalon.override { inherit (cfg) hipArchs; }` | The engine; changing `hipArchs` rebuilds it |
+| `rocmVersion` | `"10"` | Which ROCm the engine is built against: `10` is [ROCn](https://github.com/clhodapp/rocn)'s build of AMD's TheRock 10.2, what upstream measures and recommends, and `7` is nixpkgs' `rocmPackages` at 7.2.4. `10` also adds ROCn's binary cache to `nix.settings`; see below |
+| `package` | the engine of `rocmVersion`, overridden with `hipArchs` | `pkgs.avalon-rocm10` or `pkgs.avalon`; changing `hipArchs` rebuilds it |
 | `modelPackage` | per model | The quant, whose first shard is opened by name and whose `MTP/` holds the draft head |
 | `hipArchs` | `gfx1100 gfx1101 gfx1102 gfx1151` | ISA(s) to compile kernels for. Any gfx9/10/11/12 is accepted; upstream measures the first three, its installer now also detects RDNA2 (`gfx1030`–`gfx1032`) and RDNA4 on user reports, and the chunked prompt GDN kernel is RDNA3-only |
 | `launchBlocking` | `false` | `HIP_LAUNCH_BLOCKING=1`, serializing launches. gfx1151 can return wrong output from batched inference without it; it costs throughput, so it stays off on discrete cards |
@@ -90,6 +94,29 @@ $ curl -s http://127.0.0.1:8080/v1/models | head
 | `modelFile`, `mtpFile` | per model | Files opened within the two packages |
 | `host`, `port`, `stateDir`, `user`, `group`, `openFirewall` | `127.0.0.1`, `8080`, `/var/lib/avalon`, `avalon` | Unit plumbing; `stateDir` must be `/var/lib/<user>` |
 | `extraArgs`, `env` | `[ ]`, `{ }` | Flags appended after the module's own (so `extraArgs = [ "--spec-type" "none" ]` overrides `specType`), and the engine's tuning switches |
+
+### Which ROCm
+
+`rocmVersion = "10"`, the default, builds the engine against [ROCn](https://github.com/clhodapp/rocn)'s Nix
+build of TheRock 10.2 — the ROCm upstream recommends (its installer takes AMD's TheRock archive) and measures
+with, and the one HRX was measured under. ROCn builds its device code per **GPU family** rather than per ISA, so
+the engine takes ROCn's HIP stdenv for the families `hipArchs` fall in — `gfx110X` for `gfx1100`–`gfx1103`, and
+`gfx115X` for the Strix Halo ISAs — and clears the family-wide target flags that stdenv passes so it compiles
+exactly the ISAs asked for. An ISA outside ROCn's families has no ROCm 10 kernels, so it fails the evaluation —
+with `hardware.strict = false` the service warns and runs the ROCm 7 engine instead of throwing. `rocmVersion =
+"7"` takes any gfx9/10/11/12 ISA of nixpkgs' ROCm.
+
+ROCn's artifacts link the nixpkgs of ROCn's own pin, so the ROCm 10 engine is built in that pin rather than in
+this flake's unstable one — one glibc to link and to run against — and its binaries come from
+`https://nix-cache.clhodapp.dev`, which the module adds to `nix.settings.substituters` and
+`extra-trusted-public-keys` with that choice. Outside NixOS the flake's own `nixConfig` offers the same cache.
+The ROCm 7 engine builds in this flake's package set against nixpkgs' `rocmPackages`, needs no cache of its
+own, and is the ROCm upstream has *not* tested — which is why it is not the default.
+
+The choice is a different engine derivation; nothing else about the service moves with it. HRX (`hrx.enable`)
+stands in for the HIP runtime by soname, and both ROCms carry that runtime as `libamdhip64.so.7`, so it
+preloads over either — which says nothing about it working: it is upstream's own binary, built against neither
+tree here.
 
 ### Memory
 
@@ -129,7 +156,8 @@ too (its docs/vision.md).
 ## Packages
 
 ```console
-$ nix build .#avalon                 # the engine: llama-server, its CLI tools, and the draft vocabularies
+$ nix build .#avalon-rocm10          # the engine against ROCn's ROCm 10.2, which the service runs by default
+$ nix build .#avalon                 # the same engine against nixpkgs' ROCm 7.2.4
 $ nix build .#avalon-mtp             # Qwen3.8's MTP head, no LM head of its own, 1.3 GB
 $ nix build .#avalon-mmproj          # Qwen3.8's image encoder, 904 MB
 $ nix build .#avalon-model           # the Qwen3.8 quant, 89 GiB, with the draft head in MTP/
@@ -159,7 +187,8 @@ are Apache 2.0.
 
 ## Without NixOS
 
-`nix run .#avalon -- --help` gives the server on its own. To run it the way upstream's launcher does:
+`nix run .#avalon -- --help` gives the server on its own — `.#default` and `.#avalon-rocm10` give the ROCm 10
+engine the service runs by default. To run it the way upstream's launcher does:
 
 ```console
 $ nix shell .#avalon .#avalon-model --command llama-server \
@@ -194,6 +223,16 @@ $ nix eval --impure -f tests/hardware.nix ok     # the hardware checks and warni
 
 `tests/module.nix` takes `model`, `ramGb`, `vramGb`, `gpu`, `avx2` and `strict` as arguments, so a bad host
 can be seen to fail: `(import ./tests/module.nix { model = "qwen4"; ramGb = 8; })` trips the RAM assertion.
+`tests/hardware.nix` covers the ROCms too: an ISA outside ROCn's GPU families fails the evaluation, and the
+service says what it gave up when it falls back to nixpkgs' ROCm.
+
+Both tests read this flake's own overlay through `builtins.getFlake`, which is how they get ROCn and its
+nixpkgs pin. Building the ROCm 10 engine from the command line wants ROCn's cache too, which the flake's own
+`nixConfig` offers:
+
+```console
+$ nix build .#avalon-rocm10 --accept-flake-config   # 2.6 GiB of ROCm 10 for one ISA, then the compile
+```
 
 To move the engine to a newer Avalon commit, change `rev` in `pkgs/by-name/av/avalon/package.nix` and set
 `version` to what that commit's `CMakeLists.txt` reports for `LLAMA_VERSION`; the first build reports the new

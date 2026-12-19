@@ -28,9 +28,12 @@
 }:
 let
   src = <nixpkgs>;
+  # The flake's own overlay, which carries its inputs: the ROCm 10 engine builds against ROCn's nixpkgs pin,
+  # so the overlay is closed over them rather than imported on its own.
+  flake = builtins.getFlake (toString ../.);
   pkgs = import src {
     config.allowUnfree = true;
-    overlays = [ (import ../overlays/default.nix) ];
+    overlays = [ flake.overlays.default ];
   };
 in
 (import (src + /nixos/lib/eval-config.nix) {

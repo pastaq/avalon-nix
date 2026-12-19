@@ -5,6 +5,10 @@
 # source here to compile: the release asset is the library itself, and its own dependencies are libstdc++ and
 # libgcc, which a service preloading it finds only if they are named - hence the rpath autoPatchelfHook sets.
 #
+# Both ROCms the engine builds against carry that runtime under this soname - nixpkgs' 7.2.4 and ROCn's TheRock
+# 10.2, whose libamdhip64 is 7.17.0 - so preloading it stands in for either, which is no measure of it working:
+# it is a binary of upstream's own, built against AMD's TheRock archive rather than either Nix tree.
+#
 # Measured upstream on a gfx1100 under ROCm 10.2: the MTP generation step -7.4 % with Qwen3.8-Flash-Next and
 # -11 % with Qwen4, prompt processing unchanged, nothing busy at idle. The engine turns its DFlash2 GPU drafter
 # off under HRX and drafts with ggml instead. It stands in for the runtime the engine is linked against by
